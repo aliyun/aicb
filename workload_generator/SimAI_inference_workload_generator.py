@@ -96,10 +96,12 @@ def _get_model_details(model):
     return layers
 
 class SimAIWorkload():
-    def __init__(self, model, args, compue_cache=None):
+    def __init__(self, model, args, compue_cache=None, pattern_factors=None):
         self.model = model
         self.args = args
         self.compute_cache = compute_cache
+        # (dispatch_factor, combine_factor); uniform traffic keeps (1.0, 1.0)
+        self.pattern_factors = pattern_factors or (1.0, 1.0)
         self.workload = []
         self.seq_len = args.seq_length
         self.tp = args.tensor_model_parallel_size
@@ -125,6 +127,11 @@ class SimAIWorkload():
         if any(s in self.args.frame for s in ('DeepSeek', 'Qwen3')): 
             # for DeepEP based on https://github.com/parthpower/DeepEP/commit/50aee15f592bc22142eb04b7d718296b19613ae9
             ep_dispatch_size = int(ep_dispatch_size * MockedDeepSeek.FP8_FACTOR)
+
+        # traffic-pattern scaling (uniform -> factor 1.0)
+        f_d, f_c = self.pattern_factors
+        ep_dispatch_size = int(ep_dispatch_size * f_d)
+        ep_combine_size = int(ep_combine_size * f_c)
 
         return tp_comm_size, ep_dispatch_size, ep_combine_size
         
@@ -287,7 +294,9 @@ if __name__ == "__main__":
     parser.add_argument("--phase",
                         choices=[InferencePhase.DECODE.value, InferencePhase.PREFILL.value],
                         default=InferencePhase.DECODE.value, help="Inference phase")
-    
+    from workload_generator.token_routing import add_pattern_arguments
+    add_pattern_arguments(parser)
+
     args = parser.parse_args()
     
     model_name = args.model_name
@@ -312,7 +321,38 @@ if __name__ == "__main__":
     if not os.path.isdir(result_dir):
         os.makedirs(result_dir)
     filename = f"{args.model_name}-world_size{args.world_size}-tp{args.tensor_model_parallel_size}-pp{args.pipeline_model_parallel}-ep{args.expert_model_parallel_size}-bs{args.micro_batch}-seq{args.seq_length}-{phase}"
-    
+
+    # Per-token MoE routing: optional sidecar dump + workload size scaling.
+    pattern_factors = (1.0, 1.0)
+    if getattr(args, "moe_enable", True) and (
+        getattr(args, "traffic_pattern", "uniform") != "uniform"
+        or getattr(args, "pattern_emit_tokens", "none") != "none"
+    ):
+        from workload_generator.token_routing import TokenRouting, config_from_args
+        num_layers = getattr(args, "num_hidden_layers", getattr(args, "num_layers", 1))
+        topk = getattr(args, "moe_router_topk", getattr(args, "num_experts_per_tok", 1))
+        num_experts = getattr(args, "num_experts", 1)
+        tokens_per_sender = (
+            args.micro_batch if phase == InferencePhase.DECODE.value else args.seq_length
+        )
+        routing_cfg = config_from_args(
+            args,
+            num_senders=args.expert_model_parallel_size,
+            num_experts=num_experts,
+            topk=topk,
+            tokens_per_sender=tokens_per_sender,
+            hidden_size=args.hidden_size,
+            num_layers=num_layers,
+        )
+        routing = TokenRouting(routing_cfg)
+        f_d, f_c, _ = routing.factors(layer_id=0)
+        pattern_factors = (f_d, f_c)
+        print(f"[token_routing] pattern={args.traffic_pattern} "
+              f"dispatch_factor={f_d:.4f} combine_factor={f_c:.4f}")
+        if args.pattern_emit_tokens != "none":
+            print(f"[token_routing] dumping per-token routing to {args.pattern_out_dir}")
+            routing.run(args.pattern_out_dir)
+
     if args.aiob_enable:
         if "Qwen3-Moe" in model_name:
             import workload_generator.mocked_model.inference.AiobQwen3Moe as AiobQwen3Moe
@@ -346,7 +386,7 @@ if __name__ == "__main__":
     print("}")
     
     work = SimAIWorkload(
-        model, args,compute_cache
+        model, args, compute_cache, pattern_factors=pattern_factors
     )
     name_layers = work.workload_generate_aiob()
     # set comm_size = 0 for any comm_type == NONE

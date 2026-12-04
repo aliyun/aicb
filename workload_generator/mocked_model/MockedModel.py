@@ -128,7 +128,28 @@ class MockedParamsBase:
             'moe_enable',
             'result_dir',
             'phase',
-            'aiob_forward_loops'
+            'aiob_forward_loops',
+            'moe_routing_strategy',
+            # traffic-pattern options (see workload_generator/token_routing.py)
+            'traffic_pattern',
+            'pattern_seed',
+            'pattern_dtype_bytes',
+            'pattern_assign',
+            'pattern_layer_mode',
+            'pattern_expert_placement',
+            'pattern_emit_tokens',
+            'pattern_token_sample_size',
+            'pattern_out_dir',
+            'pattern_flow_elephant_pct',
+            'pattern_flow_mice_pct',
+            'pattern_sparse_mode',
+            'pattern_sparse_s',
+            'pattern_hot_experts',
+            'pattern_zipf_alpha_sender',
+            'pattern_zipf_alpha_receiver',
+            'pattern_zipf_q',
+            'pattern_hot_boost',
+            'pattern_sender_receiver_corr',
         ]
         
         # Override parameters with values from args if they exist

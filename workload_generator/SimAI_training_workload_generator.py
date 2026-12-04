@@ -87,10 +87,12 @@ class LayerInfo:
 
 
 class SIMAI_workload:
-    def __init__(self, model, args, compute_cache=None):
+    def __init__(self, model, args, compute_cache=None, pattern_factors=None):
         self.model = model
         self.args = args
         self.compute_cache = compute_cache
+        # (dispatch_factor, combine_factor); uniform traffic keeps (1.0, 1.0)
+        self.pattern_factors = pattern_factors or (1.0, 1.0)
         self.workload = []
         self.seq_len = args.seq_length
         self.tp = args.tensor_model_parallel_size
@@ -456,6 +458,11 @@ class SIMAI_workload:
                             # only fprop does the FP8
                             fwd_ep_dispatch_size = int(fwd_ep_dispatch_size * MockedDeepSeek.FP8_FACTOR)
                             # rest of the comm shapes are similar to megatron
+                        # traffic-pattern scaling (uniform -> factor 1.0)
+                        f_d, f_c = self.pattern_factors
+                        fwd_ep_dispatch_size = int(fwd_ep_dispatch_size * f_d)
+                        bkwd_ep_dispatch_size = int(bkwd_ep_dispatch_size * f_d)
+                        ep_combine_size = int(ep_combine_size * f_c)
                         # EP All gather
                         self.workload.append(Work_Item(name=name, forward_compute_time=forward_compute_time,
                                     forward_comm = forward_comm1, forward_comm_size=ep_allgather_size,
@@ -727,6 +734,11 @@ class SIMAI_workload:
                             # only fprop does the FP8
                             fwd_ep_dispatch_size = int(fwd_ep_dispatch_size * MockedDeepSeek.FP8_FACTOR)
                             # rest of the comm shapes are similar to megatron
+                        # traffic-pattern scaling (uniform -> factor 1.0)
+                        f_d, f_c = self.pattern_factors
+                        fwd_ep_dispatch_size = int(fwd_ep_dispatch_size * f_d)
+                        bkwd_ep_dispatch_size = int(bkwd_ep_dispatch_size * f_d)
+                        ep_combine_size = int(ep_combine_size * f_c)
                         # EP All gather
                         self.workload.append(Work_Item(name=name, forward_compute_time=default_compute_time,
                                     forward_comm = forward_comm1, forward_comm_size=ep_allgather_size,
@@ -949,6 +961,34 @@ if __name__ == "__main__":
     # name_layers = work.workload_generate()
     # work.dump_file("test")
     print(sum(p.numel() for p in params))
+
+    # Per-token MoE routing: optional sidecar dump + workload size scaling.
+    pattern_factors = (1.0, 1.0)
+    if args.moe_enable and (
+        args.traffic_pattern != "uniform" or args.pattern_emit_tokens != "none"
+    ):
+        from workload_generator.token_routing import (
+            TokenRouting,
+            config_from_args,
+        )
+        routing_cfg = config_from_args(
+            args,
+            num_senders=args.expert_model_parallel_size,
+            num_experts=args.num_experts,
+            topk=args.moe_router_topk,
+            tokens_per_sender=args.micro_batch * args.seq_length,
+            hidden_size=args.hidden_size,
+            num_layers=args.num_layers,
+        )
+        routing = TokenRouting(routing_cfg)
+        f_d, f_c, _ = routing.factors(layer_id=0)
+        pattern_factors = (f_d, f_c)
+        print(f"[token_routing] pattern={args.traffic_pattern} "
+              f"dispatch_factor={f_d:.4f} combine_factor={f_c:.4f}")
+        if args.pattern_emit_tokens != "none":
+            print(f"[token_routing] dumping per-token routing to {args.pattern_out_dir}")
+            routing.run(args.pattern_out_dir)
+
     if args.aiob_enable:
         params = model.parameters()
         args.model_param = sum(p.numel() for p in params)
@@ -967,7 +1007,7 @@ if __name__ == "__main__":
             print(f"    '{key}' : {value},")
         print("}")
         work = SIMAI_workload(
-            model, args,compute_cache
+            model, args, compute_cache, pattern_factors=pattern_factors
         )
         name_layers = work.workload_generate_aiob()
 
@@ -983,7 +1023,7 @@ if __name__ == "__main__":
     # print(args)
     else:
 
-        work = SIMAI_workload(model, args, None)
+        work = SIMAI_workload(model, args, None, pattern_factors=pattern_factors)
         name_layers = work.workload_generate()
         work.dump_file(filepath)
         print(f"workload save in : {filepath}.txt")

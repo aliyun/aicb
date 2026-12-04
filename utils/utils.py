@@ -651,6 +651,8 @@ def get_params():
     get_simAI_workload_params(parser)
     get_aiob_params(parser)
     get_deepseek_params(parser)
+    from workload_generator.token_routing import add_pattern_arguments
+    add_pattern_arguments(parser)
     args = parser.parse_args()
 
     assert (

@@ -13,6 +13,7 @@ moe_enable=true
 result_dir=results/workload/
 aiob_enable=false
 aiob_forward_loops=10
+pattern_args=
 
 dpsk_default_path="$SCRIPT_DIR/inference_configs/deepseek_default.json"
 qwen3_moe_default_path="$SCRIPT_DIR/inference_configs/qwen3_moe_default.json"
@@ -79,6 +80,16 @@ Options:
       Number of forward loops for AIOB.
       (Default: $aiob_forward_loops)
 
+  --traffic_pattern <PATTERN>
+      MoE traffic pattern used for expert routing.
+      Possible values: {uniform, sparse, skewed}.
+      (Default: uniform)
+
+  --pattern_<name> <VALUE>
+      Traffic-pattern options passed through to the generator, e.g.
+      --pattern_sparse_s 0.0, --pattern_emit_tokens full.
+      (See 'python -m workload_generator.SimAI_inference_workload_generator --help' for the full list.)
+
   -h, --help
       Display this help message and exit.
 
@@ -118,6 +129,11 @@ do
       aiob_enable=true;;
     -f|--aiob_forward_loops)
       aiob_forward_loops=$2; shift;;
+    --traffic_pattern|--pattern_*)
+      case "$1" in
+        *=*) pattern_args="$pattern_args $1";;
+        *) pattern_args="$pattern_args $1=$2"; shift;;
+      esac;;
     -h|--help)
       usage;;
     (*)
@@ -190,6 +206,10 @@ fi
 
 if [ ! -z "$aiob_forward_loops" ]; then
   cmd="$cmd --aiob_forward_loops $aiob_forward_loops"
+fi
+
+if [ ! -z "$pattern_args" ]; then
+  cmd="$cmd $pattern_args"
 fi
 
 echo $cmd

@@ -2,3 +2,4 @@
 *local*
 .ipynb_checkpoints
 .pytest_cache
+results/routing/
