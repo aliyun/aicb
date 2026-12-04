@@ -25,6 +25,7 @@ num_experts=1
 moe_enable=
 recompute_activations=
 gpu_type=None
+pattern_args=
 usage() {
   echo "Usage: \$0 [options]
     options:
@@ -52,6 +53,8 @@ usage() {
       --expert_model_parallel_size     Degree of expert model parallelism
       --num_experts          Number of experts in the MoE model.  
       --moe_grouped_gemm        apply grouped gemm
+      --traffic_pattern <PATTERN>   MoE traffic pattern: uniform (default), sparse or skewed
+      --pattern_<name>[=<VALUE>]    traffic-pattern option passed through to the generator, e.g. --pattern_sparse_s 0.2
       -h, --help                display this help and exit" 1>&2; exit 1;
 }
 
@@ -112,6 +115,11 @@ do
       grouped_gemm=--moe_grouped_gemm;;
     --recompute_activations|--recompute)
       recompute_activations=--recompute_activations;;
+    --traffic_pattern|--pattern_*)
+      case "$1" in
+        *=*) pattern_args="$pattern_args $1";;
+        *) pattern_args="$pattern_args $1=$2"; shift;;
+      esac;;
     -h|--help)
       usage;;
     (*)
@@ -273,6 +281,7 @@ cmd="python -m workload_generator.SimAI_training_workload_generator \
   ${v_head_dim:+--v_head_dim=$v_head_dim} \
   ${n_shared_expert:+--n_shared_expert=$n_shared_expert} \
   ${n_dense_layer:+--n_dense_layer=$n_dense_layer} \
+  ${pattern_args} \
   " \
 
 echo $cmd
